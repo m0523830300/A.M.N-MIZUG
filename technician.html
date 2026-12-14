@@ -435,6 +435,15 @@
 
     <hr class="sep">
 
+    <div id="noChargeChoice"><label class="checkbox-row">
+      <input type="checkbox" id="closeWithoutCharge"> סגירה ללא חיוב
+    </label></div>
+    <div id="noChargeFields" hidden>
+      <label for="closureReason">סיבת הסגירה (חובה)</label>
+      <textarea id="closureReason" rows="3" maxlength="1000" placeholder="לדוגמה: נפתר טלפונית או הלקוח הזמין טכנאי אחר"></textarea>
+    </div>
+
+    <div id="regularUpdateFields">
     <label>מה בוצע בכל מזגן (חובה)</label>
     <div id="acList" class="ac-list"></div>
     <button type="button" id="addAcBtn" class="add-ac-btn">＋ הוסף מזגן נוסף</button>
@@ -518,6 +527,8 @@
         <button type="button" class="name-pill" data-val="העברה">העברה</button>
       </div>
       <div class="calc-note" id="paymentDiffNote"></div>
+    </div>
+
     </div>
 
     <div class="sheet-actions">
@@ -793,7 +804,7 @@ function render(){
         ${priority.badge}
         <div class="call-top">
           <div class="call-name">${escapeHtml(c['שם לקוח']||'')}</div>
-          <div class="badge ${sc}">${escapeHtml(c['סטטוס']||'חדש')}</div>
+          <div class="badge ${sc}">${escapeHtml(sc === 'status-done' && String(c['מה בוצע'] || '').startsWith(noChargePrefix) ? 'נסגר ללא חיוב' : c['סטטוס'] || 'חדש')}</div>
         </div>
         <div class="call-meta">
           <div><b>כתובת:</b> ${escapeHtml(c['כתובת']||'')}</div>
@@ -883,6 +894,10 @@ function openDetail(id){
   followUpVal = c['נדרש המשך טיפול'] === 'כן' ? 'כן' : 'לא';
   vatVal = c['כולל מעמ טכנאי'] === 'כן' ? 'כן' : 'לא';
   updateToggleUI();
+  document.getElementById('closeWithoutCharge').checked = false;
+  document.getElementById('closureReason').value = '';
+  document.getElementById('noChargeChoice').hidden = isCompletedStatus(c['סטטוס']) || hasRecordedCallPayment(c);
+  updateClosureMode();
 
   // שחזור פריטים ותוספות שנבחרו בעריכה קודמת (אם יש)
   chosenItems = [];
@@ -1280,21 +1295,55 @@ document.getElementById('closeBtn').addEventListener('click', ()=>{
 });
 overlay.addEventListener('click', (e)=>{ if(e.target === overlay) overlay.classList.remove('show'); });
 
+const noChargePrefix = 'סגירה ללא חיוב: ';
+const noChargeToggle = document.getElementById('closeWithoutCharge');
+const closureReason = document.getElementById('closureReason');
+
+function hasRecordedCallPayment(call){
+  return normalizeName(call['שולם בפועל']) === 'כן' || Number(call['סכום שהתקבל']) > 0;
+}
+
+function updateClosureMode(){
+  document.getElementById('noChargeFields').hidden = !noChargeToggle.checked;
+  document.getElementById('regularUpdateFields').hidden = noChargeToggle.checked;
+  document.getElementById('saveBtn').textContent = noChargeToggle.checked ? 'סגור ללא חיוב' : 'שמור עדכון';
+}
+
+noChargeToggle.addEventListener('change', ()=>{
+  updateClosureMode();
+  if(noChargeToggle.checked) closureReason.focus();
+});
+
 document.getElementById('saveBtn').addEventListener('click', async ()=>{
   if(!isConfigured()){ showToast('חבר קודם את הגיליון'); return; }
 
-  const workDoneVal = getWorkDoneValue();
+  const callId = activeId;
+  const call = allCalls.find(c => String(c['מזהה']) === String(callId));
+  const noCharge = noChargeToggle.checked;
+  const reason = closureReason.value.trim();
+  const workDoneVal = noCharge ? reason : getWorkDoneValue();
   const techPriceVal = document.getElementById('techPrice').value;
+  const recordPayment = !noCharge && paidVal === 'כן';
+
+  if(noCharge && (!call || isCompletedStatus(call['סטטוס']) || hasRecordedCallPayment(call) || paidVal === 'כן')){
+    showToast('אפשר לסגור ללא חיוב רק קריאה פתוחה ללא תשלום');
+    return;
+  }
+  if(noCharge && !reason){
+    showToast('יש למלא את סיבת הסגירה');
+    closureReason.focus();
+    return;
+  }
 
   if(!workDoneVal){
     showToast('חובה לכתוב מה בוצע בכל מזגן לפני השמירה');
     return;
   }
-  if(!techPriceVal || Number(techPriceVal) <= 0){
+  if(!noCharge && (!techPriceVal || Number(techPriceVal) <= 0)){
     showToast('חובה למלא את המחיר שאתה מבקש לפני השמירה');
     return;
   }
-  if(paidVal === 'כן' && (!document.getElementById('amountReceived').value || Number(document.getElementById('amountReceived').value) <= 0)){
+  if(recordPayment && (!document.getElementById('amountReceived').value || Number(document.getElementById('amountReceived').value) <= 0)){
     showToast('חובה למלא כמה קיבלת בפועל');
     return;
   }
@@ -1303,21 +1352,25 @@ document.getElementById('saveBtn').addEventListener('click', async ()=>{
   btn.disabled = true;
   btn.textContent = 'שומר...';
 
-  const workDone = workDoneVal;
-  const newStatus = followUpVal === 'כן' ? 'ממתין להמשך טיפול' : 'הושלם';
+  noChargeToggle.disabled = true;
+  const workDone = noCharge
+    ? [noChargePrefix + reason, String(call['מה בוצע'] || '').trim()].filter(Boolean).join('\n\n')
+    : workDoneVal;
+  const followUpNeeded = noCharge ? 'לא' : followUpVal;
+  const newStatus = followUpNeeded === 'כן' ? 'ממתין להמשך טיפול' : 'הושלם';
 
   const payload = {
     action: 'update',
-    id: activeId,
+    id: callId,
     workDone,
-    followUpNeeded: followUpVal,
+    followUpNeeded,
     status: newStatus,
-    techPrice: document.getElementById('techPrice').value,
-    techVat: vatVal,
-    customerPrice: document.getElementById('customerPrice').value,
-    toldCustomer: document.getElementById('toldCustomer').checked ? 'כן' : 'לא',
-    billingBreakdown: buildBillingBreakdown(),
-    billingItemsJson: JSON.stringify({ items: chosenItems, additions: chosenAdditions })
+    techPrice: noCharge ? String(call['מחיר טכנאי'] || '0') : techPriceVal,
+    techVat: noCharge ? (call['כולל מעמ טכנאי'] === 'כן' ? 'כן' : 'לא') : vatVal,
+    customerPrice: noCharge ? '0' : document.getElementById('customerPrice').value,
+    toldCustomer: !noCharge && document.getElementById('toldCustomer').checked ? 'כן' : 'לא',
+    billingBreakdown: noCharge ? 'סגירה ללא חיוב — 0 ₪ ללקוח' : buildBillingBreakdown(),
+    billingItemsJson: JSON.stringify(noCharge ? { items: [], additions: [] } : { items: chosenItems, additions: chosenAdditions })
   };
 
   try{
@@ -1329,21 +1382,22 @@ document.getElementById('saveBtn').addEventListener('click', async ()=>{
     const updateResult = await updateRes.json();
     if(!updateResult.success) throw new Error(updateResult.error || 'העדכון לא נשמר');
 
-    const savedCall = allCalls.find(c => String(c['מזהה']) === String(activeId));
+    const savedCall = allCalls.find(c => String(c['מזהה']) === String(callId));
     if(savedCall){
       savedCall['סטטוס'] = newStatus;
       savedCall['מה בוצע'] = workDone;
-      savedCall['נדרש המשך טיפול'] = followUpVal;
+      savedCall['נדרש המשך טיפול'] = followUpNeeded;
+      if(noCharge) savedCall['מחיר ללקוח'] = '0';
     }
 
     let paymentSuffix = '';
-    if(paidVal === 'כן'){
+    if(recordPayment){
       const payRes = await fetch(API_URL, {
         method:'POST',
         headers:{'Content-Type':'text/plain;charset=utf-8'},
         body: JSON.stringify({
           action:'recordPayment',
-          id: activeId,
+          id: callId,
           amountReceived: document.getElementById('amountReceived').value,
           paymentMethod: paymentMethodVal,
           technicianName: myName
@@ -1357,7 +1411,7 @@ document.getElementById('saveBtn').addEventListener('click', async ()=>{
       }
     }
 
-    showToast('העדכון נשמר ✓' + paymentSuffix, paymentSuffix ? 6000 : 2400);
+    showToast(noCharge ? 'הקריאה נסגרה ללא חיוב ✓' : 'העדכון נשמר ✓' + paymentSuffix, paymentSuffix ? 6000 : 2400);
     overlay.classList.remove('show');
     render();
     await loadCalls(false);
@@ -1365,7 +1419,8 @@ document.getElementById('saveBtn').addEventListener('click', async ()=>{
     showToast('שגיאה בשמירה, נסה שוב');
   }finally{
     btn.disabled = false;
-    btn.textContent = 'שמור עדכון';
+    noChargeToggle.disabled = false;
+    updateClosureMode();
   }
 });
 
